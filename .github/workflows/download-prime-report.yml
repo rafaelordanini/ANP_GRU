@@ -2,10 +2,11 @@ name: Download Prime Report
 
 on:
   schedule:
-    # GitHub schedules are best-effort and can be delayed or dropped.
-    # We stagger the execution minutes (17, 47) to avoid peak hours when GitHub's queues are congested.
-    # Start around 06:17 BRT (09:17 UTC), with backup triggers at 30-minute intervals until 11:47 BRT (14:47 UTC).
-    - cron: '17,47 9-14 * * 1'
+    # Horário principal: segunda às 07:00 em São Paulo (10:00 UTC).
+    - cron: '0 10 * * 1'
+    # O GitHub pode atrasar ou descartar o disparo principal. Se o PDF já foi
+    # atualizado nesta segunda, a checagem de data evita outra exportação.
+    - cron: '17,47 10-14 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -87,15 +88,6 @@ jobs:
 
           echo "Download failed after ${max_attempts} attempts."
           exit 1
-
-      - name: Upload screenshots
-        if: always() && steps.freshness.outputs.download == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-screenshots-${{ github.run_attempt }}
-          path: '*.png'
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: Commit report
         if: success() && steps.freshness.outputs.download == 'true'
