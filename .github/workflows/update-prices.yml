@@ -27,33 +27,25 @@ jobs:
           node << 'EOF'
           const XLSX = require('xlsx');
           const fs = require('fs');
-          const https = require('https');
-          const http = require('http');
+          const { execFileSync } = require('child_process');
 
           const HEADER_ROW = 11;
           const BASE_URL = 'https://www.gov.br/anp/pt-br/assuntos/precos-e-defesa-da-concorrencia/precos/precos-revenda-e-de-distribuicao-combustiveis/shlp/semanal/';
+          const FALLBACK_BASE_URL = 'https://www.gov.br/anp/pt-br/assuntos/precos-e-defesa-da-concorrencia/precos/arquivos-precos/shlp/semanal/';
 
           function fetchUrl(url) {
-            return new Promise((resolve, reject) => {
-              const protocol = url.startsWith('https') ? https : http;
-              const options = {
-                headers: {
-                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
-              };
-
-              protocol.get(url, options, (res) => {
-                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                  fetchUrl(res.headers.location).then(resolve).catch(reject);
-                  return;
-                }
-
-                const chunks = [];
-                res.on('data', chunk => chunks.push(chunk));
-                res.on('end', () => resolve({ statusCode: res.statusCode, body: Buffer.concat(chunks) }));
-                res.on('error', reject);
-              }).on('error', reject);
-            });
+            // curl honors runner proxy settings and follows relative redirects.
+            const body = execFileSync('curl', [
+              '--fail', '--silent', '--show-error', '--location',
+              '--connect-timeout', '10', '--max-time', '35',
+              '--retry', '2', '--retry-delay', '2', '--retry-max-time', '70',
+              '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+              url
+            ], { maxBuffer: 80 * 1024 * 1024, timeout: 110000 });
+            if (body.length < 10000 || body[0] !== 0x50 || body[1] !== 0x4b) {
+              throw new Error('Response is not a valid XLSX archive');
+            }
+            return { statusCode: 200, body };
           }
 
           function excelDateToJS(serial) {
@@ -104,8 +96,7 @@ jobs:
 
             console.log(`Trying ${candidates.length} candidate URLs for year ${year}...`);
 
-            for (const filename of candidates) {
-              const url = BASE_URL + filename;
+            for (const { filename, url } of candidates.flatMap(filename => [BASE_URL, FALLBACK_BASE_URL].map(base => ({ filename, url: base + filename })))) {
               console.log(`Checking: ${url}`);
               try {
                 const res = await fetchUrl(url);
@@ -116,7 +107,7 @@ jobs:
                   console.log(`  -> status ${res.statusCode}, size ${res.body.length} — skipping`);
                 }
               } catch (err) {
-                console.log(`  -> error: ${err.message} — skipping`);
+                console.log(`  -> error: ${err.stderr ? err.stderr.toString().trim() : err.message} — skipping`);
               }
             }
 
@@ -183,6 +174,13 @@ jobs:
                 sourceUrl: excelUrl,
                 updatedAt: new Date().toISOString()
               };
+
+              if (fs.existsSync('prices.json')) {
+                const current = JSON.parse(fs.readFileSync('prices.json', 'utf8'));
+                if (current.periodEnd && result.periodEnd < current.periodEnd) {
+                  throw new Error(`Refusing to replace ${current.periodEnd} with older data ${result.periodEnd}`);
+                }
+              }
 
               console.log('Result:', JSON.stringify(result, null, 2));
 
