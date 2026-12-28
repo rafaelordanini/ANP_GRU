@@ -24,6 +24,15 @@ async function main() {
 
   const page = await browser.newPage();
   await page.setViewport({ width: 1920, height: 1080 });
+  page.on('response', response => {
+    if (!response.request().isNavigationRequest()) return;
+    try {
+      const url = new URL(response.url());
+      if (url.hostname === 'primebeneficios.com.br' || url.hostname === 'sistema.primebeneficios.com.br') {
+        console.log(`PRIME navigation: HTTP ${response.status()} ${url.pathname}`);
+      }
+    } catch {}
+  });
 
   const downloadPath = path.resolve('./downloads');
   fs.mkdirSync(downloadPath, { recursive: true });
@@ -42,7 +51,7 @@ async function main() {
       timeout: 60000
     });
     await sleep(2000);
-    await page.screenshot({ path: 'step1-login.png', fullPage: true });
+
 
     // Step 2: Fill form
     console.log('Step 2: Filling login form...');
@@ -50,7 +59,7 @@ async function main() {
     await page.type('#cliente', PRIME_EMPRESA, { delay: 30 });
     await page.type('#login', PRIME_USUARIO, { delay: 30 });
     await page.type('#pass', PRIME_SENHA, { delay: 30 });
-    await page.screenshot({ path: 'step2-filled.png', fullPage: true });
+
 
     // Step 3: Submit login
     console.log('Step 3: Submitting login...');
@@ -58,46 +67,33 @@ async function main() {
       page.click('#submit-form'),
       page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 }).catch(() => {})
     ]);
-    await sleep(5000);
-    console.log('URL after login:', page.url());
-    await page.screenshot({ path: 'step3-logged.png', fullPage: true });
+    // Authentication can redirect through an intermediate page. Do not proceed until
+    // the application has actually entered the authenticated Admin area.
+    try {
+      await page.waitForFunction(() => location.hostname === 'sistema.primebeneficios.com.br' && /^\/Admin(?:\/|$)/i.test(location.pathname), { timeout: 45000 });
+      console.log('Authenticated Admin page reached.');
+    } catch {
+      const route = new URL(page.url()).pathname;
+      throw new Error(`PRIME login did not reach the Admin area (current path: ${route}). Check provider availability and account authorization.`);
+    }
+
 
     // Step 4: Navigate directly to Consulta_Posto.aspx (Estabelecimentos page)
     // This is the page that shows the list of establishments with filters
     console.log('Step 4: Navigating to Consulta_Posto.aspx (Estabelecimentos)...');
-    await page.goto('https://sistema.primebeneficios.com.br/Admin/Consulta_Posto.aspx', {
+    const establishmentResponse = await page.goto('https://sistema.primebeneficios.com.br/Admin/Consulta_Posto.aspx', {
       waitUntil: 'networkidle2',
       timeout: 60000
     });
-    await sleep(3000);
-    console.log('URL after navigation:', page.url());
-    await page.screenshot({ path: 'step4-estabelecimentos.png', fullPage: true });
+    const status = establishmentResponse?.status();
+    console.log('Establishments page HTTP status:', status ?? 'unknown');
+    if (status && status >= 400) throw new Error(`PRIME establishments request failed: HTTP ${status}.`);
+    try {
+      await page.waitForSelector('select', { timeout: 30000 });
+    } catch {
+      throw new Error(`PRIME establishments page returned no filters (HTTP ${status ?? 'unknown'}). No report requested.`);
+    }
 
-    // Debug: List all selects on the page
-    const allSelects = await page.evaluate(() => {
-      const selects = document.querySelectorAll('select');
-      return Array.from(selects).map((s, i) => ({
-        index: i,
-        id: s.id,
-        name: s.name,
-        optionsCount: s.options.length,
-        firstOptions: Array.from(s.options).slice(0, 10).map(o => ({ value: o.value, text: o.text }))
-      }));
-    });
-    console.log('Selects found on page:', JSON.stringify(allSelects, null, 2));
-
-    // Debug: List all buttons and links
-    const buttonsAndLinks = await page.evaluate(() => {
-      const elements = document.querySelectorAll('button, input[type="button"], input[type="submit"], a');
-      return Array.from(elements).slice(0, 20).map(el => ({
-        tag: el.tagName,
-        type: el.type || null,
-        id: el.id || null,
-        text: (el.textContent || el.value || '').trim().substring(0, 30),
-        href: el.href || null
-      }));
-    });
-    console.log('Buttons and links:', JSON.stringify(buttonsAndLinks, null, 2));
 
     // Step 5: Expand Filtros section (if collapsed)
     console.log('Step 5: Expanding Filtros...');
@@ -114,20 +110,7 @@ async function main() {
     });
     console.log('Filtros click result:', JSON.stringify(filtrosClicked));
     await sleep(2000);
-    await page.screenshot({ path: 'step5-filtros.png', fullPage: true });
 
-    // Debug: Log all selects after expanding Filtros
-    const selectsAfterFiltros = await page.evaluate(() => {
-      const selects = document.querySelectorAll('select');
-      return Array.from(selects).map((s, i) => ({
-        index: i,
-        id: s.id,
-        name: s.name,
-        optionsCount: s.options.length,
-        firstOptions: Array.from(s.options).slice(0, 5).map(o => o.text)
-      }));
-    });
-    console.log('Selects after Filtros:', JSON.stringify(selectsAfterFiltros, null, 2));
 
     // Step 6: Select filters
     console.log('Step 6: Selecting filters...');
@@ -147,6 +130,7 @@ async function main() {
       return 'SP not found';
     });
     console.log('UF:', ufResult);
+    if (!ufResult.startsWith('SP selected')) throw new Error('Required SP filter was unavailable.');
     await sleep(3000);
 
     // Select Cidade = GUARULHOS
@@ -164,6 +148,7 @@ async function main() {
       return 'GUARULHOS not found';
     });
     console.log('Cidade:', cidadeResult);
+    if (cidadeResult !== 'GUARULHOS selected') throw new Error('Required Guarulhos filter was unavailable.');
     await sleep(2000);
 
     // Select Tipo = POSTO
@@ -181,8 +166,9 @@ async function main() {
       return 'POSTO not found';
     });
     console.log('Tipo:', tipoResult);
+    if (tipoResult !== 'POSTO selected') throw new Error('Required POSTO filter was unavailable.');
     await sleep(2000);
-    await page.screenshot({ path: 'step6-filters.png', fullPage: true });
+
 
     // Step 7: Click Buscar
     console.log('Step 7: Clicking Buscar...');
@@ -198,8 +184,9 @@ async function main() {
       return 'Buscar not found';
     });
     console.log('Buscar:', buscarResult);
+    if (buscarResult !== 'Buscar clicked') throw new Error('Search control was unavailable.');
     await sleep(10000);
-    await page.screenshot({ path: 'step7-buscar.png', fullPage: true });
+
 
     // Step 8: Open Ações dropdown and click PDF
     console.log('Step 8: Opening Ações dropdown...');
@@ -216,9 +203,9 @@ async function main() {
       return false;
     });
     console.log('Ações clicked:', acoesClicked);
+    if (!acoesClicked) throw new Error('Export actions menu was unavailable.');
     await sleep(1000);
 
-    await page.screenshot({ path: 'step8-acoes-open.png', fullPage: true });
 
     // Step 9: Click PDF using JavaScript (avoids visibility issues)
     console.log('Step 9: Clicking PDF download...');
@@ -240,8 +227,8 @@ async function main() {
       return { success: false };
     });
     console.log('PDF click result:', JSON.stringify(pdfClicked));
+    if (!pdfClicked.success) throw new Error('PDF export control was unavailable.');
 
-    await page.screenshot({ path: 'step9-pdf-clicked.png', fullPage: true });
 
     // Wait for download with progress checking
     console.log('Waiting for download...');
@@ -254,38 +241,38 @@ async function main() {
       attempts++;
 
       const files = fs.readdirSync(downloadPath);
-      console.log(`Attempt ${attempts}: Files in download folder:`, files);
+      console.log(`Attempt ${attempts}: ${files.length} download file(s).`);
 
       // Check for completed downloads (not .crdownload or .tmp files)
       const completedFiles = files.filter(f =>
-        !f.endsWith('.crdownload') &&
-        !f.endsWith('.tmp') &&
-        !f.startsWith('.')
+        f.toLowerCase().endsWith('.pdf') && !f.startsWith('.')
       );
 
       if (completedFiles.length > 0) {
-        console.log('Download completed! Files:', completedFiles);
-        downloadComplete = true;
-
-        const pdfFile = completedFiles.find(f => f.toLowerCase().endsWith('.pdf')) || completedFiles[0];
+        const pdfFile = completedFiles.find(f => {
+          const filePath = path.join(downloadPath, f);
+          const bytes = fs.readFileSync(filePath);
+          return bytes.length > 5 && bytes.subarray(0, 5).toString() === '%PDF-' && bytes.subarray(-2048).includes(Buffer.from('%%EOF'));
+        });
+        if (!pdfFile) continue;
+        console.log('Valid PDF download completed.');
         fs.copyFileSync(path.join(downloadPath, pdfFile), './prime-report.pdf');
+        downloadComplete = true;
         console.log('Saved as prime-report.pdf');
       }
     }
 
-    await page.screenshot({ path: 'step10-final.png', fullPage: true });
 
     if (!downloadComplete) {
       // List all files for debugging
-      console.log('Download folder contents:', fs.readdirSync(downloadPath));
-      console.log('Current directory contents:', fs.readdirSync('.'));
+
       console.error('Download did not complete within timeout');
       process.exit(1);
     }
 
   } catch (error) {
     console.error('Error:', error.message);
-    await page.screenshot({ path: 'error.png', fullPage: true });
+
     throw error;
   } finally {
     await browser.close();
